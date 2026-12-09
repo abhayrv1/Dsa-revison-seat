@@ -68,7 +68,6 @@
   const $ = (s, root = document) => root.querySelector(s);
   const $$ = (s, root = document) => Array.from(root.querySelectorAll(s));
   const allQ = $$('.q');
-  const editorTpl = $('#note-editor-tpl');
 
   const state = { tab: 'patterns', filter: 'all', diff: 'all', query: '' };
 
@@ -151,10 +150,8 @@
     });
     $$('.panel').forEach(p => { p.hidden = p.dataset.panel !== name; });
     const toolbar = $('#toolbar');
-    toolbar.hidden = name === 'notes';
     $$('.chips', toolbar).forEach(c => { c.hidden = name === 'guide'; });
     localStorage.setItem(KEY.tab, name);
-    if (name === 'notes') renderNotesList();
     applyFilters();
   }
   tabs.forEach(t => t.addEventListener('click', () => showTab(t.dataset.tab)));
@@ -212,7 +209,7 @@
     });
   }
 
-  // ---------- notes: inline previews & editor ----------
+  // ---------- notes: pop-up card ----------
   function timeAgo(ts) {
     if (!ts) return '';
     const s = Math.round((Date.now() - ts) / 1000);
@@ -223,236 +220,101 @@
     return new Date(ts).toLocaleDateString();
   }
 
-  function renderPreview(q) {
-    const slug = q.dataset.slug;
-    const text = notes.get(slug);
-    q.classList.toggle('has-note', !!text.trim());
-    let preview = q.querySelector('.note-preview');
-    const editing = !!q.querySelector('.note-editor');
-    if (!text.trim() || editing) { if (preview) preview.remove(); return; }
-    if (!preview) {
-      preview = document.createElement('div');
-      preview.className = 'note-preview';
-      preview.title = 'Click to edit note';
-      preview.addEventListener('click', () => openEditor(q));
-      q.appendChild(preview);
-    }
-    preview.textContent = text;
-    preview.classList.toggle('is-long', text.split('\n').length > 3 || text.length > 260);
-  }
-
-  function refreshNoteViews(slug) {
-    $$(`.q[data-slug="${CSS.escape(slug)}"]`).forEach(renderPreview);
-    updateNoteCounts();
-    if (state.tab === 'notes' && !$('#notes-list .note-editor')) renderNotesList();
+  function markNote(slug) {
+    const has = !!notes.get(slug).trim();
+    $$(`.q[data-slug="${CSS.escape(slug)}"]`).forEach(q => {
+      q.classList.toggle('has-note', has);
+      q.querySelector('.note-toggle').title = has ? 'View note' : 'Add note';
+    });
   }
 
   function updateNoteCounts() {
-    const n = notes.all().length;
-    $('#notes-count').textContent = n;
-    $('#notes-badge').textContent = n;
+    $('#notes-count').textContent = notes.all().length;
   }
 
-  function buildEditor(slug, onClose) {
-    const ed = editorTpl.content.firstElementChild.cloneNode(true);
-    const ta = ed.querySelector('textarea');
-    const status = ed.querySelector('.note-status');
-    ta.value = notes.get(slug);
+  const modal = $('#note-modal');
+  const noteText = $('#note-text');
+  const noteStatus = $('#note-status');
+  let activeSlug = null;
+  let lastTrigger = null;
+  let saveTimer = null;
+
+  function saveActive() {
+    clearTimeout(saveTimer);
+    if (!activeSlug) return;
+    if (notes.set(activeSlug, noteText.value)) {
+      noteStatus.textContent = noteText.value.trim() ? 'Saved' : '';
+      markNote(activeSlug);
+      updateNoteCounts();
+    }
+  }
+
+  function openNote(slug, trigger) {
+    if (activeSlug) saveActive();
+    activeSlug = slug;
+    lastTrigger = trigger || null;
+    const info = problemInfo[slug] || { title: slug, num: '', diff: '', pattern: '' };
+    $('#note-title').textContent = info.title;
+    const bits = [info.num, info.diff && info.diff[0].toUpperCase() + info.diff.slice(1), info.pattern].filter(Boolean);
+    $('#note-meta').textContent = bits.join(' · ');
+    noteText.value = notes.get(slug);
     const upd = notes.updated(slug);
-    status.textContent = ta.value ? (upd ? `Saved ${timeAgo(upd)}` : 'Saved') : 'Saves automatically';
-
-    const autosize = () => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight + 2, 420) + 'px'; };
-    let timer = null;
-    const save = () => {
-      clearTimeout(timer);
-      if (notes.set(slug, ta.value)) {
-        status.textContent = ta.value.trim() ? 'Saved' : 'Empty note removed';
-        $$(`.q[data-slug="${CSS.escape(slug)}"]`).forEach(q => q.classList.toggle('has-note', !!ta.value.trim()));
-        updateNoteCounts();
-      }
-    };
-    ta.addEventListener('input', () => {
-      autosize();
-      status.textContent = 'Saving…';
-      clearTimeout(timer);
-      timer = setTimeout(save, 400);
+    noteStatus.textContent = noteText.value ? (upd ? `Saved ${timeAgo(upd)}` : 'Saved') : 'Saves automatically';
+    modal.hidden = false;
+    document.body.classList.add('modal-open');
+    requestAnimationFrame(() => {
+      modal.classList.add('is-visible');
+      noteText.focus();
+      noteText.setSelectionRange(noteText.value.length, noteText.value.length);
     });
-    const close = () => { save(); onClose(); };
-    ta.addEventListener('keydown', e => {
-      if (e.key === 'Escape' || (e.key === 'Enter' && (e.metaKey || e.ctrlKey))) { e.preventDefault(); close(); }
-    });
-    ed.querySelector('[data-act="done"]').addEventListener('click', close);
-    ed.querySelector('[data-act="delete"]').addEventListener('click', () => {
-      clearTimeout(timer);
-      deleteNote(slug);
-      ta.value = '';
-      onClose();
-    });
-    requestAnimationFrame(() => { autosize(); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); });
-    return ed;
   }
 
-  function openEditor(q) {
-    if (q.querySelector('.note-editor')) return;
-    const slug = q.dataset.slug;
-    const btn = q.querySelector('.note-toggle');
-    const preview = q.querySelector('.note-preview');
-    if (preview) preview.remove();
-    const ed = buildEditor(slug, () => closeEditor(q));
-    q.appendChild(ed);
-    btn.setAttribute('aria-expanded', 'true');
+  function closeNote() {
+    if (!activeSlug) return;
+    saveActive();
+    activeSlug = null;
+    modal.classList.remove('is-visible');
+    modal.hidden = true;
+    document.body.classList.remove('modal-open');
+    if (lastTrigger) lastTrigger.focus();
+    if (state.filter === 'noted' || state.query) applyFilters();
   }
 
-  function closeEditor(q) {
-    const ed = q.querySelector('.note-editor');
-    if (ed) ed.remove();
-    q.querySelector('.note-toggle').setAttribute('aria-expanded', 'false');
-    refreshNoteViews(q.dataset.slug);
-  }
+  noteText.addEventListener('input', () => {
+    noteStatus.textContent = 'Saving…';
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(saveActive, 400);
+  });
+  noteText.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); closeNote(); }
+  });
+  $('#note-done').addEventListener('click', closeNote);
+  $('#note-close').addEventListener('click', closeNote);
+  modal.addEventListener('mousedown', e => { if (e.target === modal) closeNote(); });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && activeSlug) { e.preventDefault(); e.stopImmediatePropagation(); closeNote(); }
+  }, true);
+  window.addEventListener('beforeunload', saveActive);
 
-  function deleteNote(slug) {
+  $('#note-delete').addEventListener('click', () => {
+    const slug = activeSlug;
     const prev = notes.get(slug);
     const prevTs = notes.updated(slug);
+    noteText.value = '';
+    closeNote();
     if (!prev.trim()) return;
-    notes.set(slug, '');
-    refreshNoteViews(slug);
     toast('Note deleted', 'Undo', () => {
       notes.set(slug, prev);
       if (prevTs) { const m = store.get(KEY.noteMeta, {}); m[slug] = prevTs; store.set(KEY.noteMeta, m); }
-      refreshNoteViews(slug);
+      markNote(slug);
+      updateNoteCounts();
     });
-  }
+  });
 
   allQ.forEach(q => {
-    renderPreview(q);
-    q.querySelector('.note-toggle').addEventListener('click', () => {
-      if (q.querySelector('.note-editor')) closeEditor(q); else openEditor(q);
-    });
-  });
-
-  // ---------- My notes tab ----------
-  function renderNotesList() {
-    const list = $('#notes-list');
-    list.textContent = '';
-    const all = notes.all().sort((a, b) => (b.updated || 0) - (a.updated || 0));
-    const query = state.query;
-    const shown = all.filter(n => {
-      if (!query) return true;
-      const info = problemInfo[n.slug] || {};
-      return [n.text, info.title, info.pattern, info.num, n.slug].join(' ').toLowerCase().includes(query);
-    });
-
-    if (!all.length) {
-      list.innerHTML = '<p class="empty">No notes yet. Click the pencil icon next to any problem to write one.</p>';
-      return;
-    }
-    if (!shown.length) {
-      list.innerHTML = '<p class="empty">No notes match your search.</p>';
-      return;
-    }
-
-    shown.forEach(n => {
-      const info = problemInfo[n.slug] || { title: n.slug, url: `https://leetcode.com/problems/${n.slug}/`, num: '', diff: '', pattern: '' };
-      const card = document.createElement('article');
-      card.className = 'note-card';
-
-      const head = document.createElement('div');
-      head.className = 'note-card-head';
-      const a = document.createElement('a');
-      a.className = 'q-title'; a.href = info.url; a.target = '_blank'; a.rel = 'noopener';
-      a.textContent = info.title;
-      head.appendChild(a);
-      if (info.num) { const s = document.createElement('span'); s.className = 'q-num'; s.textContent = info.num; head.appendChild(s); }
-      if (info.diff) { const s = document.createElement('span'); s.className = `diff diff-${info.diff}`; s.textContent = info.diff[0].toUpperCase() + info.diff.slice(1); head.appendChild(s); }
-      if (info.pattern) { const s = document.createElement('span'); s.className = 'tag'; s.textContent = info.pattern; head.appendChild(s); }
-      const meta = document.createElement('span');
-      meta.className = 'note-card-meta';
-      meta.textContent = n.updated ? `Edited ${timeAgo(n.updated)}` : '';
-      head.appendChild(meta);
-
-      const body = document.createElement('p');
-      body.className = 'note-card-body';
-      body.textContent = n.text;
-
-      const actions = document.createElement('div');
-      actions.className = 'note-card-actions';
-      const mk = (label, fn, cls = '') => {
-        const b = document.createElement('button');
-        b.type = 'button'; b.className = 'link-btn ' + cls; b.textContent = label;
-        b.addEventListener('click', fn); actions.appendChild(b);
-      };
-      mk('Edit', () => {
-        body.hidden = true; actions.hidden = true;
-        card.appendChild(buildEditor(n.slug, () => {
-          refreshNoteViews(n.slug);
-          renderNotesList();
-        }));
-      });
-      if (info.sectionId) mk('Show in sheet', () => jumpTo(n.slug, info.sectionId));
-      mk('Delete', () => deleteNote(n.slug), 'danger');
-
-      card.append(head, body, actions);
-      list.appendChild(card);
-    });
-  }
-
-  function jumpTo(slug, sectionId) {
-    const card = document.getElementById(sectionId);
-    const panel = card.closest('[data-panel]').dataset.panel;
-    $('#search').value = '';
-    state.query = '';
-    showTab(panel);
-    setOpen(card, true);
-    const q = card.querySelector(`.q[data-slug="${CSS.escape(slug)}"]`);
-    if (q) {
-      q.hidden = false;
-      q.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      q.animate([{ background: 'var(--accent-soft)' }, { background: 'transparent' }], { duration: 1600 });
-    }
-  }
-
-  // Export / import
-  $('#export-notes').addEventListener('click', () => {
-    const data = { app: 'dsa-revision-sheet', version: 1, exportedAt: new Date().toISOString(), notes: {}, completed };
-    notes.all().forEach(n => { data.notes[n.slug] = { text: n.text, updated: n.updated }; });
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `dsa-notes-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-  });
-
-  $('#import-notes').addEventListener('change', async e => {
-    const file = e.target.files[0];
-    e.target.value = '';
-    if (!file) return;
-    try {
-      const data = JSON.parse(await file.text());
-      if (!data || typeof data.notes !== 'object') throw new Error('bad file');
-      let count = 0;
-      const meta = store.get(KEY.noteMeta, {});
-      Object.entries(data.notes).forEach(([slug, v]) => {
-        const text = typeof v === 'string' ? v : (v && v.text) || '';
-        if (!text.trim()) return;
-        localStorage.setItem(KEY.notePrefix + slug, text);
-        meta[slug] = (v && v.updated) || Date.now();
-        count++;
-      });
-      store.set(KEY.noteMeta, meta);
-      if (data.completed && typeof data.completed === 'object') {
-        Object.keys(data.completed).forEach(s => { if (data.completed[s]) completed[s] = true; });
-        store.set(KEY.completed, completed);
-        Object.keys(problemInfo).forEach(paintSolved);
-      }
-      allQ.forEach(renderPreview);
-      updateNoteCounts();
-      updateProgress();
-      renderNotesList();
-      toast(`Imported ${count} note${count === 1 ? '' : 's'}`);
-    } catch (err) {
-      toast('That file is not a valid notes backup');
-    }
+    q.classList.toggle('has-note', !!notes.get(q.dataset.slug).trim());
+    q.querySelector('.note-toggle').title = q.classList.contains('has-note') ? 'View note' : 'Add note';
+    q.querySelector('.note-toggle').addEventListener('click', e => openNote(q.dataset.slug, e.currentTarget));
   });
 
   // ---------- revision checklist (guide tab) ----------
@@ -514,10 +376,8 @@
         if (show) anyVisible = true;
         if (query && show) card.classList.add('is-open');
       });
-    } else if (tab === 'notes') {
-      renderNotesList();
     }
-    $('#empty-state').hidden = anyVisible || tab === 'notes';
+    $('#empty-state').hidden = anyVisible;
   }
 
   $$('.chip[data-filter]').forEach(c => c.addEventListener('click', () => {
@@ -575,14 +435,13 @@
     toastTimer = setTimeout(() => el.classList.remove('is-visible'), actionLabel ? 6000 : 2500);
   }
 
-  // Keep views in sync if notes change in another tab of the same browser.
+  // Keep views in sync if data changes in another tab of the same browser.
   window.addEventListener('storage', e => {
     if (!e.key) return;
-    if (e.key.startsWith(KEY.notePrefix)) {
+    if (e.key.startsWith(KEY.notePrefix) && e.key !== KEY.noteMeta) {
       const slug = e.key.slice(KEY.notePrefix.length);
-      $$(`.q[data-slug="${CSS.escape(slug)}"]`).forEach(q => { if (!q.querySelector('.note-editor')) renderPreview(q); });
+      if (slug !== activeSlug) markNote(slug);
       updateNoteCounts();
-      if (state.tab === 'notes' && !$('#notes-list .note-editor')) renderNotesList();
     } else if (e.key === KEY.completed) {
       completed = store.get(KEY.completed, {});
       Object.keys(problemInfo).forEach(paintSolved);
@@ -595,4 +454,5 @@
   updateNoteCounts();
   showTab(localStorage.getItem(KEY.tab) || 'patterns');
 })();
+
 
