@@ -1,21 +1,19 @@
 class Solution {
 public:
     int majorityElement(vector<int>& nums) {
-        int n = nums.size() /2;
 
-        unordered_map<int , int> mp;
+        int cand = 0;
+        int count = 0;
 
-        for(auto num : nums){
-            mp[num]++;
-        }
-
-        for(auto it = mp.begin();  it != mp.end(); it++){
-            if(it->second > n){
-                return it->first;
+        for(int num : nums){
+            if(count == 0){
+                cand =  num;
             }
+
+            count += (num == cand) ? 1 : -1;
         }
 
-        return 0;
+        return cand;
         
     }
 };
