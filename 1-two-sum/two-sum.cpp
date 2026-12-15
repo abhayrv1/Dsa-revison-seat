@@ -4,11 +4,11 @@ public:
 
         unordered_map<int , int> mp;
 
-        for(int i = 0; i<nums.size(); i++){
-            int num = target-nums[i];
+        for(int i = 0 ; i<nums.size(); i++){
+            int needed = target - nums[i];
 
-            if(mp.find(num) != mp.end()){
-                return {mp[num] , i};
+            if(mp.find(needed) != mp.end()){
+                return {mp[needed] , i};
             }
 
             mp[nums[i]] = i;
